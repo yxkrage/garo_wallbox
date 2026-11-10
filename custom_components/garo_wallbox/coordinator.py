@@ -1,5 +1,6 @@
 import logging
 
+from aiohttp import ClientError
 from datetime import timedelta, datetime, time
 from homeassistant.core import HomeAssistant
 from homeassistant.const import CONF_NAME
@@ -7,9 +8,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
-from .garo import ApiClient, GaroConfig, GaroStatus, GaroCharger, GaroMeter, GaroSchema
-from .garo.const import CableLockMode, PRODUCT_MAP, GaroProductInfo, Mode as GaroMode
+from .garo import ApiClient, GaroConfig, GaroStatus, GaroCharger, GaroMeter, GaroSchema, GaroEnergy
+from .garo.const import CableLockMode, PRODUCT_MAP, GaroProductInfo, SchemaDayOfWeek, Mode as GaroMode
 from . import const
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,12 +34,17 @@ class GaroDeviceCoordinator(DataUpdateCoordinator[int]):
         self._api_client = api_client
         self._id = f"garo_{config.serial_number}"
         self._status: GaroStatus | None = None
-        self._name = self._config.master_charger.reference or entry.data[CONF_NAME]
+        self._name = self._config.master_charger.reference or entry.options.get(CONF_NAME, entry.data[CONF_NAME])
         self._slaves = self._config.slaves
-        self._schema: list[GaroSchema] = []
+        self._schema: list[GaroSchema] | None = None
+        self.configuration_available = True
+        self._last_config_fetch = dt_util.utcnow()
 
 
         self._update_id = 0
+        self.last_status_success: datetime | None = None
+        self.charging_power_confirmed = False
+        self._charging_sample: tuple[float, float, int] | None = None
 
     @property
     def api_client(self) -> ApiClient:
@@ -67,7 +74,11 @@ class GaroDeviceCoordinator(DataUpdateCoordinator[int]):
 
     @property
     def schema(self) -> list[GaroSchema]:
-        return self._schema
+        return self._schema or []
+
+    @property
+    def schema_available(self) -> bool:
+        return self._schema is not None
 
     @property
     def device_info(self)->DeviceInfo:
@@ -78,7 +89,8 @@ class GaroDeviceCoordinator(DataUpdateCoordinator[int]):
             name=self.main_charger_name,
             serial_number=str(self._config.serial_number),
             sw_version=self._config.package_version,
-            hw_version=f"{self._config.firmware_version}.{self._config.firmware_revision}"
+            hw_version=f"{self._config.firmware_version}.{self._config.firmware_revision}",
+            configuration_url=f"http://{self._api_client.host}:8080/serialweb/",
         )
     
 
@@ -103,8 +115,8 @@ class GaroDeviceCoordinator(DataUpdateCoordinator[int]):
        
     async def async_enable_charge_limit(self, enable: bool):
         await self._api_client.async_enable_charge_limit(enable)
-        self._config = await self._api_client.async_get_configuration()
-        self.async_update_listeners()
+        await self.async_refresh_configuration()
+        await self.async_request_refresh()
 
     async def async_set_cable_lock_mode(self, serial_number: int, mode: CableLockMode| str):
         if isinstance(mode, str):
@@ -113,12 +125,20 @@ class GaroDeviceCoordinator(DataUpdateCoordinator[int]):
         await self.async_request_refresh()
 
     async def async_fetch_schema(self):
+        self._schema = None
         try:
             self._schema = await self._api_client.async_get_schema()
+        finally:
             self.async_update_listeners()
-            _LOGGER.debug("Fetched {} schemas".format(len(self._schema)))
-        except Exception as e:
-            _LOGGER.error("Failed to fetch schema: {}".format(e), exc_info=e)
+
+    async def async_refresh_configuration(self):
+        self.configuration_available = False
+        self._last_config_fetch = dt_util.utcnow()
+        try:
+            self._config = await self._api_client.async_get_configuration()
+            self.configuration_available = True
+        finally:
+            self.async_update_listeners()
         
 
     async def async_set_schema(self, id:int, start:str|time, stop:str|time, day_of_the_week: int, charge_limit: int):
@@ -142,14 +162,46 @@ class GaroDeviceCoordinator(DataUpdateCoordinator[int]):
         await self._api_client.async_set_mode(mode)
         await self.async_request_refresh()
 
-    async def async_set_current_limit(self, limit: int):
-        await self._api_client.async_set_current_limit(limit)
+    async def async_set_current_limit(self, limit: int, replace_periods: bool = False):
+        await self._api_client.async_set_current_limit(limit, replace_periods)
+        await self.async_refresh_configuration()
         await self.async_request_refresh()
 
+    async def async_set_minimum_current(self, serial_number: int, limit: int):
+        await self._api_client.async_set_minimum_current(serial_number, limit)
+        await self.async_refresh_configuration()
+        await self.async_request_refresh()
+
+    async def async_set_current_limit_period(self, id: int | None, start: str, stop: str,
+                                             day_of_the_week: str, charge_limit: int):
+        weekday = 8 if day_of_the_week == "EVERY_DAY" else SchemaDayOfWeek[day_of_the_week].value
+        await self._api_client.async_set_current_limit_period(id, start, stop, weekday, charge_limit)
+        await self.async_refresh_configuration()
+        await self.async_request_refresh()
+
+    async def async_remove_current_limit_period(self, id: int):
+        await self._api_client.async_remove_current_limit_period(id)
+        await self.async_refresh_configuration()
+        await self.async_request_refresh()
 
     async def _fetch_device_data(self)->int:
         try:
+            was_charging = self.last_update_success and self._status is not None and self._status.connector.value == "CHARGING"
             self._status = await self._api_client.async_get_status(self._status)
+            sample = (
+                self._status.current_charging_power,
+                self._status.current_charging_current,
+                self._status.latest_reading,
+            )
+            if self._status.connector.value != "CHARGING":
+                self.charging_power_confirmed = False
+                self._charging_sample = None
+            elif not was_charging:
+                self.charging_power_confirmed = False
+                self._charging_sample = sample
+            elif sample != self._charging_sample and self._status.current_charging_power > 0:
+                self.charging_power_confirmed = True
+            self.last_status_success = dt_util.utcnow()
             has_changed = self._status.has_changed
             if (self._config.has_slaves):
                 await self._api_client.async_get_slaves(self._slaves)
@@ -159,10 +211,35 @@ class GaroDeviceCoordinator(DataUpdateCoordinator[int]):
                         break
             if has_changed:
                 self._update_id += 1
-        except BaseException as e:
-            _LOGGER.error("Error fetching device data from API: %s", e, exc_info=e)
+        except (ClientError, TimeoutError, ValueError, ConnectionError) as e:
+            self.charging_power_confirmed = False
+            self._charging_sample = None
             raise UpdateFailed(f"Invalid response from API: {e}") from e
+        if (dt_util.utcnow() - self._last_config_fetch).total_seconds() >= const.CONFIG_FETCH_INTERVAL:
+            try:
+                await self.async_refresh_configuration()
+                await self.async_fetch_schema()
+            except (ClientError, TimeoutError, ValueError, ConnectionError) as e:
+                _LOGGER.warning("Unable to refresh wallbox configuration or schedules: %s", e)
         return self._update_id
+
+
+class GaroEnergyCoordinator(DataUpdateCoordinator[GaroEnergy | None]):
+    def __init__(self, hass: HomeAssistant, coordinator: GaroDeviceCoordinator):
+        super().__init__(
+            hass, _LOGGER, name="Garo Energy History",
+            update_interval=timedelta(seconds=const.ENERGY_FETCH_INTERVAL),
+            update_method=self._fetch_energy_data,
+        )
+        self.device_coordinator = coordinator
+
+    async def _fetch_energy_data(self) -> GaroEnergy | None:
+        try:
+            return await self.device_coordinator.api_client.async_get_energy(
+                self.device_coordinator.config.serial_number, dt_util.now(),
+            )
+        except (ClientError, TimeoutError, ValueError, ConnectionError, OverflowError) as err:
+            raise UpdateFailed(f"Unable to read native charging history: {err}") from err
     
 class GaroMeterCoordinator(DataUpdateCoordinator[int]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, api_client: ApiClient, config: GaroConfig) -> None:
@@ -182,6 +259,7 @@ class GaroMeterCoordinator(DataUpdateCoordinator[int]):
         self._central101_meter: GaroMeter | None = None
         self._store = Store(hass, version=1, key="garo_meter")
         self._stored_data: dict|None = None
+        self.available_meter_serials: set[str] = set()
         
         self._update_id = 0
 
@@ -260,21 +338,31 @@ class GaroMeterCoordinator(DataUpdateCoordinator[int]):
                 self._stored_data = await self._store.async_load() or {}
                 _LOGGER.debug("Loaded stored data: %s", self._stored_data)
             if self._config.local_load_balanced:
-                self._external_meter = await self._api_client.async_get_external_meter(self._external_meter)
-                if self._external_meter.has_changed:
-                    has_changed = True
+                meter = await self._api_client.async_get_external_meter(self._external_meter)
+                has_changed |= self._update_meter_availability(self._external_meter, meter)
+                if meter is not None:
+                    self._external_meter = meter
             if self._config.group_load_balanced:
-                self._central100_meter = await self._api_client.async_get_central100_meter(self._central100_meter)
-                if self._central100_meter.has_changed:
-                    has_changed = True
+                meter = await self._api_client.async_get_central100_meter(self._central100_meter)
+                has_changed |= self._update_meter_availability(self._central100_meter, meter)
+                if meter is not None:
+                    self._central100_meter = meter
             if self._config.group_load_balanced101:
-                self._central101_meter = await self._api_client.async_get_central101_meter(self._central101_meter)
-                if self._central101_meter.has_changed:
-                    has_changed = True
+                meter = await self._api_client.async_get_central101_meter(self._central101_meter)
+                has_changed |= self._update_meter_availability(self._central101_meter, meter)
+                if meter is not None:
+                    self._central101_meter = meter
             
             if has_changed:
                 self._update_id += 1
-        except BaseException as e:
-            _LOGGER.error("Error fetching meter data from API: %s", e, exc_info=e)
+        except (ClientError, TimeoutError, ValueError, ConnectionError) as e:
             raise UpdateFailed(f"Invalid response from API: {e}") from e
         return self._update_id
+
+    def _update_meter_availability(self, previous: GaroMeter | None, meter: GaroMeter | None) -> bool:
+        if meter is None:
+            if previous is not None:
+                self.available_meter_serials.discard(str(previous.serial_number))
+            return previous is not None
+        self.available_meter_serials.add(str(meter.serial_number))
+        return meter.has_changed

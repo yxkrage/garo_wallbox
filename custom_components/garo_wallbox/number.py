@@ -52,6 +52,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: GaroConfigEntry, async_a
                 is_available=lambda: coordinator.config.charge_limit_enabled,
             ),
         ]]
+    for charger, key, name in [
+        (configuration.master_charger, "minimum_current", "Minimum Current"),
+        *([(configuration.twin_charger, "right_minimum_current", "Right Minimum Current")]
+          if configuration.twin_charger is not None else []),
+    ]:
+        if not charger.minimum_current_supported:
+            continue
+        serial_number = charger.serial_number
+        entities.append(GaroNumberEntity(coordinator, entry, GaroNumberEntityDescription(
+            key=key,
+            translation_key=key,
+            name=name,
+            icon="mdi:current-ac",
+            native_min_value=6,
+            native_max_value=configuration.max_charge_current,
+            native_step=1,
+            native_unit_of_measurement="A",
+            entity_category=EntityCategory.CONFIG,
+            get_value=(lambda status: status.twin_charger.min_current_limit)
+                if key == "right_minimum_current" else (lambda status: status.main_charger.min_current_limit),
+            set_value=lambda value, serial=serial_number: coordinator.async_set_minimum_current(serial, value),
+            is_available=lambda: coordinator.configuration_available,
+        )))
     if entry.runtime_data.meter_coordinator:
         meter_coordinator = entry.runtime_data.meter_coordinator
         def add_meter_entities(meter: GaroMeter):

@@ -29,6 +29,7 @@ class GaroCharger:
         self._twin_serial = -1
         self._cable_lock_mode = const.CableLockMode.UNLOCKED
         self._min_current_limit = 6
+        self.minimum_current_supported = False
 
         self._has_changed = False
         self.load(json)
@@ -59,6 +60,7 @@ class GaroCharger:
         self.twin_serial = utils.read_value(json,'twinSerial', self._twin_serial)
         self.cable_lock_mode = utils.read_enum(json,'cableLockMode', const.CableLockMode, self._cable_lock_mode)
         self.min_current_limit = utils.read_value(json,'minCurrentLimit', self._min_current_limit)
+        self.minimum_current_supported = 'minCurrentLimit' in json
         
         return self._has_changed
 

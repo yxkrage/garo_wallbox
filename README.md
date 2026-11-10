@@ -48,6 +48,69 @@ Service: `garo_wallbox.set_current_limit`
 | entity_id | Name of the entity to change | sensor.garage_charger |
 | limit | The new limit in Ampare | 10 |
 
+## Local enhancements (2026.11.0)
+
+The local integration retains existing entity unique IDs, legacy mode/current
+actions and the last-successful-status timestamp with charging-power confirmation.
+
+Additional entities:
+
+- Native **Energy Today** and **Energy This Month**, in kWh, read from the wallbox's
+  daily history every 5 minutes. The monthly entity includes daily values as
+  attributes. Missing history is unavailable, not reconstructed from power.
+- **Minimum Current** per supported main/twin outlet. Values are bounded by the
+  installation maximum and cannot exceed an enabled reduced-current period.
+- **Current Limit Periods**, with each period's ID, times, weekday and amperage.
+- **Charging**, **Vehicle Connected**, **Problem**, **API Connected**,
+  **Internet Connected** and **Clock Configured** binary sensors. Uncertain
+  charging/vehicle states remain unknown; `SEARCH_COMM` matches GARO's own
+  "vehicle not connected" display. Clock configured does not prove clock accuracy.
+- **Power Mode**, **Charge Status Code**, and read-only **Warning Temperature**
+  and **Cutoff Temperature** diagnostics.
+- **Restart** button and **Firmware** update entity. Both operations are manual
+  and reject charging or uncertain charging states. Firmware checks run every
+  12 hours and require the wallbox's vendor service; charging telemetry stays local.
+  Firmware entity versions are GARO build numbers; `package_version` is an attribute.
+
+Normal requests have a 10-second total / 5-second connection timeout. The firmware
+download acknowledgement has a bounded 60-second timeout and is never retried
+automatically. Empty optional responses (including HTTP 204/404/405) do not select
+the legacy API or invent zero readings. Only initial configuration discovery can
+select port 2222. Configuration/schedule metadata refreshes every five minutes.
+An unsupported or absent meter remains unavailable without disabling the charger.
+
+### Reduced-current period actions
+
+These are separate from the existing weekly charging on/off schedules.
+
+| Action | Target sensor | Fields |
+| --- | --- | --- |
+| `garo_wallbox.add_current_limit_period` | Current Limit Periods | `start`, `stop`, `charge_limit`; optional `day_of_the_week` |
+| `garo_wallbox.set_current_limit_period` | Current Limit Periods | The same fields, plus period `id` |
+| `garo_wallbox.remove_current_limit_period` | Current Limit Periods | Period `id` |
+
+Times use local `HH:MM`; stop may be `24:00`. Overnight periods are supported.
+Days are `MONDAY` through `SUNDAY`, or `EVERY_DAY` (the default).
+Each change re-reads configuration and preserves other periods and settings.
+
+The normal current-limit number/action edits an existing all-day period. It
+refuses to silently replace timed or multiple periods. To intentionally replace
+them, call `garo_wallbox.set_current_limit` on the legacy wallbox sensor with
+`replace_periods: true`. Current limits are validated against the configured
+installation maximum, not merely the hardware's factory limit.
+
+Mode/current actions retain their legacy wallbox-sensor target. The original
+`add_schedule`, `set_schedule` and `remove_schedule` actions target the **Schedule**
+sensor, not the legacy wallbox sensor.
+
+### Validation
+
+Install the test requirements and run `python3 -m pytest -q tests`.
+Tests exercise the actual API/models, coordinator stale-power transitions, optional
+data, timeout/error handling, period preservation and control safety without
+operating a physical charger. Deployment wiring tests also validate this home's
+templates/dashboards when the surrounding configuration is available.
+
 
 [license-shield]: https://img.shields.io/github/license/sockless-coding/garo_wallbox.svg?style=for-the-badge
 [releases-shield]: https://img.shields.io/github/release/sockless-coding/garo_wallbox.svg?style=for-the-badge

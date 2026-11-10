@@ -32,6 +32,21 @@ class Mode(Enum):
     OFF = 'ALWAYS_OFF'
     SCHEMA = 'SCHEMA'
 
+
+IDLE_CONNECTORS = {
+    Connector.NOT_CONNECTED, Connector.SEARCH_COMM, Connector.DISABLED,
+}
+CONNECTED_CONNECTORS = {
+    Connector.CONNECTED, Connector.CHARGING_PAUSED, Connector.CHARGING_FINISHED,
+    Connector.CHARGING_CANCELLED, Connector.UNAVAILABLE,
+}
+FAULT_CONNECTORS = {
+    Connector.RCD_FAULT, Connector.OVERHEAT, Connector.CRITICAL_TEMPERATURE,
+    Connector.CABLE_FAULT, Connector.LOCK_FAULT, Connector.CONTACTOR_FAULT,
+    Connector.VENT_FAULT, Connector.DC_ERROR, Connector.DC_HARDWARE,
+    Connector.CP_FAULT, Connector.CP_SHORTED,
+}
+
 class PowerMode(Enum):
     ON = 'ON'
     OFF  = 'OFF'

@@ -1,7 +1,8 @@
 {
     "domain": "garo_wallbox",
     "name": "Garo Wallbox",
-    "version": "2024.10.0",
+    "version": "2026.11.0",
+    "iot_class": "local_polling",
     "config_flow": true,    
     "documentation": "https://github.com/sockless-coding/garo_wallbox/",
     "dependencies": [],

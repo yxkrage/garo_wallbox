@@ -6,7 +6,7 @@ import logging
 from typing import Any, Dict
 from dataclasses import dataclass
 
-from aiohttp import ClientConnectionError
+from aiohttp import ClientError
 from async_timeout import timeout
 
 from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
@@ -24,7 +24,7 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .garo import ApiClient, GaroConfig
-from .coordinator import GaroDeviceCoordinator, GaroMeterCoordinator
+from .coordinator import GaroDeviceCoordinator, GaroMeterCoordinator, GaroEnergyCoordinator
 from .const import (
     DOMAIN,
     TIMEOUT,
@@ -45,6 +45,7 @@ class GaroRuntimeData:
 
     coordinator: GaroDeviceCoordinator
     meter_coordinator: GaroMeterCoordinator | None
+    energy_coordinator: GaroEnergyCoordinator
 
 async def async_setup(hass: HomeAssistant, config: Dict) -> bool:
     """Set up the Garo Wallbox component."""
@@ -54,26 +55,28 @@ async def async_setup(hass: HomeAssistant, config: Dict) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: GaroConfigEntry):
 
     session = async_get_clientsession(hass)
-    host = entry.data[CONF_HOST]
+    host = entry.options.get(CONF_HOST, entry.data[CONF_HOST])
     api_client = ApiClient(session, host)
     try:
-        with timeout(TIMEOUT):
+        async with timeout(TIMEOUT):
             configuration = await api_client.async_get_configuration()
         coordinator = GaroDeviceCoordinator(hass, entry, api_client, configuration)
         await coordinator.async_config_entry_first_refresh()
         try:
-            with timeout(5):
+            async with timeout(TIMEOUT):
                 await coordinator.async_fetch_schema()
-        except Exception:
-            _LOGGER.exception("Failed to fetch schema")
-            pass
+        except (ClientError, TimeoutError, ValueError, ConnectionError) as err:
+            _LOGGER.warning("Unable to read charging schedules: %s", err)
         meter_coordinator: GaroMeterCoordinator | None = None
         if configuration.has_load_balancer:
             meter_coordinator = GaroMeterCoordinator(hass, entry, api_client, configuration)
             await meter_coordinator.async_config_entry_first_refresh()
+        energy_coordinator = GaroEnergyCoordinator(hass, coordinator)
+        await energy_coordinator.async_refresh()
         entry.runtime_data = GaroRuntimeData(
             coordinator=coordinator,
-            meter_coordinator=meter_coordinator 
+            meter_coordinator=meter_coordinator,
+            energy_coordinator=energy_coordinator,
         )
         device_registry = dr.async_get(hass)
         device_registry.async_get_or_create(
@@ -111,16 +114,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: GaroConfigEntry):
                     manufacturer="Garo")
 
         await hass.config_entries.async_forward_entry_setups(entry, COMPONENT_TYPES)
+        entry.async_on_unload(entry.add_update_listener(_async_update_options))
         return True
     except asyncio.TimeoutError:
         _LOGGER.debug("Connection to %s timed out", host)
         raise ConfigEntryNotReady
-    except ClientConnectionError:
-        _LOGGER.debug("ClientConnectionError to %s", host)
+    except (ClientError, ConnectionError, ValueError) as err:
+        _LOGGER.debug("Unable to initialize wallbox %s: %s", host, err)
         raise ConfigEntryNotReady
-    except Exception:  # pylint: disable=broad-except
-        _LOGGER.error("Unexpected error creating device %s", host)
-        return False
+
+
+async def _async_update_options(hass: HomeAssistant, entry: GaroConfigEntry):
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry):
@@ -130,20 +135,19 @@ async def async_unload_entry(hass: HomeAssistant, entry):
 async def garo_setup(hass: HomeAssistant, entry: ConfigEntry):
     """Create a Garo instance only once."""
     session = async_get_clientsession(hass)
-    host = entry.data[CONF_HOST]
+    host = entry.options.get(CONF_HOST, entry.data[CONF_HOST])
     api_client = ApiClient(session, host)
     try:
-        with timeout(TIMEOUT):
+        async with timeout(TIMEOUT):
             configuration = await api_client.async_get_configuration()
         return GaroDeviceCoordinator(hass, entry, api_client, configuration)
 
     except asyncio.TimeoutError:
         _LOGGER.debug("Connection to %s timed out", host)
         raise ConfigEntryNotReady
-    except ClientConnectionError:
+    except ClientError:
         _LOGGER.debug("ClientConnectionError to %s", host)
         raise ConfigEntryNotReady
     except Exception:  # pylint: disable=broad-except
         _LOGGER.error("Unexpected error creating device %s", host)
         return None
-

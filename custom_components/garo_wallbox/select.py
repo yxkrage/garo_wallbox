@@ -101,7 +101,7 @@ class GaroSelectEntity(GaroEntity, SelectEntity):
         self.async_write_ha_state()
 
     def _async_update_attrs(self) -> None:
-        self.current_option = self.entity_description.get_current_option(self.coordinator.status)
+        self._attr_current_option = self.entity_description.get_current_option(self.coordinator.status)
 
 class GaroChargerSelectEntity(GaroEntity, SelectEntity):
 
@@ -123,4 +123,4 @@ class GaroChargerSelectEntity(GaroEntity, SelectEntity):
         self.async_write_ha_state()
 
     def _async_update_attrs(self) -> None:
-        self.current_option = self.entity_description.get_current_option(self._charger)
+        self._attr_current_option = self.entity_description.get_current_option(self._charger)

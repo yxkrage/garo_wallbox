@@ -32,6 +32,16 @@
   },
   "entity": {
     "sensor": {
+      "energy_today": {"name": "Energy Today"},
+      "energy_this_month": {"name": "Energy This Month"},
+      "current_limit_periods": {"name": "Current Limit Periods"},
+      "warning_temperature": {"name": "Warning Temperature"},
+      "cutoff_temperature": {"name": "Cutoff Temperature"},
+      "charge_status_code": {"name": "Charge Status Code"},
+      "power_mode": {
+        "name": "Power Mode",
+        "state": {"ON": "On", "OFF": "Off", "UNKNOWN": "Unknown", "UNAVAILABLE": "Unavailable"}
+      },
       "sensor": {
         "state": {
           "ALWAYS_ON": "Available for charging",
@@ -205,6 +215,20 @@
         "name": "Right Total Energy"
       }
     },
+    "binary_sensor": {
+      "charging": {"name": "Charging"},
+      "vehicle_connected": {"name": "Vehicle Connected"},
+      "problem": {"name": "Problem"},
+      "internet_connected": {"name": "Internet Connected"},
+      "clock_configured": {"name": "Clock Configured"},
+      "api_connected": {"name": "API Connected"}
+    },
+    "button": {
+      "restart": {"name": "Restart"}
+    },
+    "update": {
+      "firmware": {"name": "Firmware"}
+    },
     "select": {
       "sensor": {
         "state": {
@@ -239,6 +263,8 @@
       }
     },
     "number": {
+      "minimum_current": {"name": "Minimum Current"},
+      "right_minimum_current": {"name": "Right Minimum Current"},
       "current_limit": {
         "name": "Current Limit"
       }

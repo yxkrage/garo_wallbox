@@ -15,6 +15,11 @@ set_current_limit:
       example: "sensor.garage"
     limit:
       description: New limit.
+    replace_periods:
+      description: Explicitly replace timed or multiple reduced-current periods with one all-day limit.
+      default: false
+      selector:
+        boolean:
 
 add_schedule:
   description: Add a new schedule for the EVSE.
@@ -66,3 +71,125 @@ remove_schedule:
     id:
       description: ID of the schedule to remove.
       example: 1
+
+add_current_limit_period:
+  name: Add reduced-current period
+  description: Add an amperage-limiting period without replacing existing periods.
+  fields:
+    entity_id:
+      name: Period configuration sensor
+      description: Target the wallbox Current Limit Periods sensor.
+      required: true
+      selector:
+        entity:
+          integration: garo_wallbox
+          domain: sensor
+    start:
+      description: Local start time, HH:MM.
+      required: true
+      example: "22:00"
+      selector:
+        text:
+    stop:
+      description: Local stop time, HH:MM; 24:00 is accepted. Overnight periods are supported.
+      required: true
+      example: "06:00"
+      selector:
+        text:
+    day_of_the_week:
+      default: EVERY_DAY
+      selector:
+        select:
+          options:
+            - EVERY_DAY
+            - MONDAY
+            - TUESDAY
+            - WEDNESDAY
+            - THURSDAY
+            - FRIDAY
+            - SATURDAY
+            - SUNDAY
+    charge_limit:
+      description: Limit in amperes, validated against the outlet minimum and installation maximum.
+      required: true
+      example: 8
+      selector:
+        number:
+          min: 6
+          max: 32
+          step: 1
+          unit_of_measurement: A
+
+set_current_limit_period:
+  name: Update reduced-current period
+  description: Change one period by ID, preserving every other period.
+  fields:
+    entity_id:
+      description: Target the wallbox Current Limit Periods sensor.
+      required: true
+      selector:
+        entity:
+          integration: garo_wallbox
+          domain: sensor
+    id:
+      description: Period ID from the sensor's periods attribute.
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          mode: box
+    start:
+      description: Local start time, HH:MM.
+      required: true
+      example: "22:00"
+      selector:
+        text:
+    stop:
+      description: Local stop time, HH:MM; 24:00 is accepted.
+      required: true
+      example: "06:00"
+      selector:
+        text:
+    day_of_the_week:
+      default: EVERY_DAY
+      selector:
+        select:
+          options:
+            - EVERY_DAY
+            - MONDAY
+            - TUESDAY
+            - WEDNESDAY
+            - THURSDAY
+            - FRIDAY
+            - SATURDAY
+            - SUNDAY
+    charge_limit:
+      required: true
+      example: 8
+      selector:
+        number:
+          min: 6
+          max: 32
+          step: 1
+          unit_of_measurement: A
+
+remove_current_limit_period:
+  name: Remove reduced-current period
+  description: Remove one period by ID, preserving every other period.
+  fields:
+    entity_id:
+      description: Target the wallbox Current Limit Periods sensor.
+      required: true
+      selector:
+        entity:
+          integration: garo_wallbox
+          domain: sensor
+    id:
+      description: Period ID from the sensor's periods attribute.
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          mode: box

@@ -29,7 +29,7 @@ class FlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     @callback
     def async_get_options_flow(config_entry):
         """Get the options flow for this handler."""
-        return GaroOptionsFlowHandler(config_entry)
+        return GaroOptionsFlowHandler()
 
     async def _create_entry(self, host, name, device_fetch_interval = None, meter_fetch_interval = None):
         """Register new entry."""
@@ -54,7 +54,7 @@ class FlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         session = async_get_clientsession(self.hass)
         api_client = ApiClient(session, host)
         try:
-            with timeout(TIMEOUT):
+            async with timeout(TIMEOUT):
                 await api_client.async_get_configuration()
             return await self._create_entry(host, name,device_fetch_interval, meter_fetch_interval)
         except asyncio.TimeoutError:
@@ -86,9 +86,9 @@ class FlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             )
         return await self._create_device(
             user_input[CONF_HOST], 
-            user_input[CONF_NAME],
-            user_input[CONF_DEVICE_FETCH_INTERVAL],
-            user_input[CONF_METER_FETCH_INTERVAL])
+            user_input.get(CONF_NAME) or user_input[CONF_HOST],
+            user_input.get(CONF_DEVICE_FETCH_INTERVAL),
+            user_input.get(CONF_METER_FETCH_INTERVAL))
 
     async def async_step_import(self, user_input):
         """Import a config entry."""
@@ -104,10 +104,6 @@ class FlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
 
 class GaroOptionsFlowHandler(config_entries.OptionsFlow):
     """Handle Garo options."""
-
-    def __init__(self, config_entry: GaroConfigEntry):
-        """Initialize Garo options flow."""
-        self.config_entry = config_entry
 
     async def async_step_init(
             self, user_input: Optional[Dict[str, Any]] = None
@@ -133,13 +129,13 @@ class GaroOptionsFlowHandler(config_entries.OptionsFlow):
                         default=self.config_entry.options.get(
                             CONF_DEVICE_FETCH_INTERVAL, DEFAULT_DEVICE_FETCH_INTERVAL
                         ),
-                    ): int,
+                    ): vol.All(vol.Coerce(int), vol.Range(min=5, max=3600)),
                     vol.Optional(
                         CONF_METER_FETCH_INTERVAL,
                         default=self.config_entry.options.get(
                             CONF_METER_FETCH_INTERVAL, DEFAULT_METER_FETCH_INTERVAL
                         ),
-                    ): int,
+                    ): vol.All(vol.Coerce(int), vol.Range(min=5, max=3600)),
                 }
             ),
         )

@@ -42,6 +42,10 @@ class GaroMeterEntity(CoordinatorEntity[GaroMeterCoordinator]):
         self._attr_device_info = coordinator.get_device_info(meter)
         self._async_update_attrs()
 
+    @property
+    def available(self) -> bool:
+        return super().available and str(self._meter.serial_number) in self.coordinator.available_meter_serials
+
     
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
@@ -51,4 +55,3 @@ class GaroMeterEntity(CoordinatorEntity[GaroMeterCoordinator]):
     @abstractmethod
     def _async_update_attrs(self) -> None:
         """Update the attributes of the entity."""
-

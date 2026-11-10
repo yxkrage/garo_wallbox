@@ -20,6 +20,9 @@ class GaroStatus:
         self._current_temperature = 0
         self._number_of_phases = 1
         self._pilot_level = 0
+        self.connected_to_internet: bool | None = None
+        self.datetime_configured: bool | None = None
+        self.firmware_update_status: dict = {}
 
         self._main_charger = GaroCharger()
         self._twin_charger = GaroCharger()
@@ -31,7 +34,7 @@ class GaroStatus:
             return False
         
         self._serial_number = json['serialNumber']
-        self.connector = utils.read_enum(json,'connector', const.Connector, self._connector)
+        self.connector = utils.read_enum(json,'connector', const.Connector, const.Connector.UNKNOWN)
         self.mode = utils.read_enum(json,'mode', const.Mode, self._mode)
         self.current_limit = utils.read_value(json,'currentLimit', self._current_limit)
         self.factory_current_limit = utils.read_value(json,'factoryCurrentLimit', self._factory_current_limit)
@@ -46,6 +49,9 @@ class GaroStatus:
         self.current_temperature = utils.read_value(json,'currentTemperature', self._current_temperature)
         self.number_of_phases = utils.read_value(json,'nrOfPhases', self._number_of_phases)
         self.pilot_level = utils.read_value(json,'pilotLevel', self._pilot_level)
+        self.connected_to_internet = utils.read_bool(json, 'connectedToInternet', None)
+        self.datetime_configured = utils.read_bool(json, 'datetimeConfigured', None)
+        self.firmware_update_status = json.get('updateStatus') or {}
 
         if 'mainCharger' in json and self._main_charger.load(json['mainCharger']):
             self._has_changed = True
@@ -53,6 +59,30 @@ class GaroStatus:
             self._has_changed = True
 
         return self._has_changed
+
+    @property
+    def is_charging(self) -> bool | None:
+        if self.connector == const.Connector.CHARGING:
+            return True
+        if self.connector in const.IDLE_CONNECTORS | const.CONNECTED_CONNECTORS:
+            return False
+        return None
+
+    @property
+    def vehicle_connected(self) -> bool | None:
+        if self.connector in const.CONNECTED_CONNECTORS or self.connector == const.Connector.CHARGING:
+            return True
+        if self.connector in (const.Connector.NOT_CONNECTED, const.Connector.SEARCH_COMM):
+            return False
+        return None
+
+    @property
+    def problem(self) -> bool | None:
+        if self.connector in const.FAULT_CONNECTORS:
+            return True
+        if self.connector in const.IDLE_CONNECTORS | const.CONNECTED_CONNECTORS | {const.Connector.CHARGING}:
+            return False
+        return None
     
     @property
     def has_changed(self):

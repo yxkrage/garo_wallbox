@@ -8,7 +8,7 @@ import voluptuous as vol
 
 from homeassistant.core import HomeAssistant
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature, UnitOfElectricCurrent, UnitOfEnergy, UnitOfPower, UnitOfTime
+from homeassistant.const import EntityCategory, UnitOfTemperature, UnitOfElectricCurrent, UnitOfEnergy, UnitOfPower, UnitOfTime
 from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
@@ -16,11 +16,17 @@ from homeassistant.components.sensor import (
     SensorEntityDescription
 )
 from homeassistant.helpers import config_validation as cv, entity_platform
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 
-from .garo import GaroStatus, const, GaroCharger, GaroMeter
-from .const import (SERVICE_SET_MODE, SERVICE_SET_CURRENT_LIMIT, SERVICE_SET_SCHEDULE, SERVICE_REMOVE_SCHEDULE, SERVICE_ADD_SCHEDULE)
-from .coordinator import GaroDeviceCoordinator, GaroMeterCoordinator
+from .garo import GaroStatus, const, GaroCharger, GaroMeter, GaroConfig
+from .const import (
+    SERVICE_SET_MODE, SERVICE_SET_CURRENT_LIMIT, SERVICE_SET_SCHEDULE,
+    SERVICE_REMOVE_SCHEDULE, SERVICE_ADD_SCHEDULE, SERVICE_ADD_CURRENT_LIMIT_PERIOD,
+    SERVICE_SET_CURRENT_LIMIT_PERIOD, SERVICE_REMOVE_CURRENT_LIMIT_PERIOD,
+)
+from .coordinator import GaroDeviceCoordinator, GaroMeterCoordinator, GaroEnergyCoordinator
 from .base import GaroEntity, GaroMeterEntity
 from . import GaroConfigEntry
 
@@ -42,6 +48,11 @@ class GaroChargerSensorEntityDescription(SensorEntityDescription):
 class GaroMeterSensorEntityDescription(SensorEntityDescription):
     """Describes Garo sensor entity."""
     get_state: Callable[[GaroMeter], Any]
+
+
+@dataclass(frozen=True, kw_only=True)
+class GaroConfigSensorEntityDescription(SensorEntityDescription):
+    get_state: Callable[[GaroConfig], Any]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: GaroConfigEntry, async_add_entities):
@@ -508,6 +519,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: GaroConfigEntry, async_a
         if meter_coordinator.has_central101_meter:
             add_meter_sentities(meter_coordinator.central101_meter)
 
+    entities.extend(GaroSensorEntity(coordinator, entry, description) for description in [
+        GaroSensorEntityDescription(
+            key="power_mode", name="Power Mode", translation_key="power_mode",
+            device_class=SensorDeviceClass.ENUM, options=[mode.value for mode in const.PowerMode],
+            get_state=lambda status: status.power_mode.value,
+        ),
+        GaroSensorEntityDescription(
+            key="charge_status_code", name="Charge Status Code", translation_key="charge_status_code",
+            entity_category=EntityCategory.DIAGNOSTIC, icon="mdi:code-tags",
+            get_state=lambda status: hex(status.charge_status),
+        ),
+    ])
+    entities.extend(GaroConfigSensorEntity(coordinator, entry, description) for description in [
+        GaroConfigSensorEntityDescription(
+            key="warning_temperature", name="Warning Temperature", translation_key="warning_temperature",
+            entity_category=EntityCategory.DIAGNOSTIC,
+            device_class=SensorDeviceClass.TEMPERATURE,
+            native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+            get_state=lambda config: config.warning_temperature,
+        ),
+        GaroConfigSensorEntityDescription(
+            key="cutoff_temperature", name="Cutoff Temperature", translation_key="cutoff_temperature",
+            entity_category=EntityCategory.DIAGNOSTIC,
+            device_class=SensorDeviceClass.TEMPERATURE,
+            native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+            get_state=lambda config: config.cutoff_temperature,
+        ),
+    ])
+    entities.extend([
+        GaroStatusAcquisitionSensor(coordinator, entry),
+        GaroCurrentLimitPeriodsSensor(coordinator, entry),
+        GaroEnergyHistorySensor(entry.runtime_data.energy_coordinator, "energy_today", "Energy Today"),
+        GaroEnergyHistorySensor(entry.runtime_data.energy_coordinator, "energy_this_month", "Energy This Month"),
+    ])
     async_add_entities(entities)
 
     platform = entity_platform.current_platform.get()
@@ -523,6 +568,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GaroConfigEntry, async_a
             SERVICE_SET_CURRENT_LIMIT,
             {
                 vol.Required('limit'): cv.positive_int,
+                vol.Optional('replace_periods', default=False): cv.boolean,
             },
             "async_set_current_limit",
         )
@@ -554,8 +600,45 @@ async def async_setup_entry(hass: HomeAssistant, entry: GaroConfigEntry, async_a
             },
             "async_remove_schedule",
         )
+        period_fields = {
+            vol.Required("start"): cv.string,
+            vol.Required("stop"): cv.string,
+            vol.Optional("day_of_the_week", default="EVERY_DAY"):
+                vol.In([day.name for day in const.SchemaDayOfWeek] + ["EVERY_DAY"]),
+            vol.Required("charge_limit"): cv.positive_int,
+        }
+        platform.async_register_entity_service(
+            SERVICE_ADD_CURRENT_LIMIT_PERIOD, period_fields, "async_add_current_limit_period",
+        )
+        platform.async_register_entity_service(
+            SERVICE_SET_CURRENT_LIMIT_PERIOD,
+            {**period_fields, vol.Required("id"): cv.positive_int},
+            "async_set_current_limit_period",
+        )
+        platform.async_register_entity_service(
+            SERVICE_REMOVE_CURRENT_LIMIT_PERIOD,
+            {vol.Required("id"): cv.positive_int},
+            "async_remove_current_limit_period",
+        )
         
 
+
+
+class GaroStatusAcquisitionSensor(GaroEntity, SensorEntity):
+    _attr_name = "Last Status Success"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: GaroDeviceCoordinator, entry):
+        super().__init__(coordinator, entry, "last_status_success")
+        self.entity_id = "sensor.garo_wallbox_last_status_success"
+
+    def _async_update_attrs(self) -> None:
+        self._attr_native_value = self.coordinator.last_status_success
+        self._attr_extra_state_attributes = {
+            "charging_power_confirmed": self.coordinator.charging_power_confirmed,
+            "status_available": self.coordinator.last_update_success,
+        }
 
 
 class GaroSensorEntity(GaroEntity, SensorEntity):
@@ -603,10 +686,10 @@ class GaroMeterSensorEntity(GaroMeterEntity, SensorEntity):
 class GaroLegacySensorEntity(GaroSensorEntity):
 
     async def async_set_mode(self, mode):
-        await self.coordinator.api_client.async_set_mode(mode)
+        await self.coordinator.async_set_mode(mode)
 
-    async def async_set_current_limit(self, limit):
-        await self.coordinator.api_client.async_set_current_limit(limit)
+    async def async_set_current_limit(self, limit, replace_periods=False):
+        await self.coordinator.async_set_current_limit(limit, replace_periods)
 
 class GaroScheduleSensorEntity(GaroEntity, SensorEntity):
     
@@ -620,6 +703,10 @@ class GaroScheduleSensorEntity(GaroEntity, SensorEntity):
             state_class=None
         )
         super().__init__(coordinator, entry, self.entity_description.key)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.schema_available
   
     def _async_update_attrs(self) -> None:
         """Update the attributes of the sensor."""
@@ -638,7 +725,7 @@ class GaroScheduleSensorEntity(GaroEntity, SensorEntity):
         } for entry in self._entries]
 
     @property
-    def state_attributes(self):
+    def extra_state_attributes(self):
         """Return the data of the entity."""
         output = {
             "entries": self.entries,
@@ -663,3 +750,99 @@ class GaroScheduleSensorEntity(GaroEntity, SensorEntity):
         await self.coordinator.async_remove_schema(id)
         self._async_update_attrs()
         self.async_write_ha_state()
+
+
+class GaroConfigSensorEntity(GaroEntity, SensorEntity):
+    entity_description: GaroConfigSensorEntityDescription
+
+    def __init__(self, coordinator, entry, description: GaroConfigSensorEntityDescription):
+        self.entity_description = description
+        super().__init__(coordinator, entry, description.key)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.configuration_available
+
+    def _async_update_attrs(self):
+        self._attr_native_value = self.entity_description.get_state(self.coordinator.config)
+
+
+class GaroCurrentLimitPeriodsSensor(GaroEntity, SensorEntity):
+    _attr_name = "Current Limit Periods"
+    _attr_icon = "mdi:calendar-clock"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "current_limit_periods"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, "current_limit_periods")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.configuration_available
+
+    def _async_update_attrs(self):
+        periods = self.coordinator.config.reduced_current_intervals
+        self._attr_native_value = len(periods)
+        self._attr_extra_state_attributes = {
+            "enabled": self.coordinator.config.charge_limit_enabled,
+            "periods": [
+                {
+                    "id": period["schemaId"], "start": period["start"], "stop": period["stop"],
+                    "day_of_the_week": "EVERY_DAY" if period["weekday"] == 8
+                        else const.SchemaDayOfWeek(period["weekday"]).name,
+                    "charge_limit": period["chargeLimit"],
+                } for period in periods
+            ],
+        }
+
+    async def async_add_current_limit_period(self, start, stop, day_of_the_week, charge_limit):
+        await self.coordinator.async_set_current_limit_period(None, start, stop, day_of_the_week, charge_limit)
+
+    async def async_set_current_limit_period(self, id, start, stop, day_of_the_week, charge_limit):
+        await self.coordinator.async_set_current_limit_period(id, start, stop, day_of_the_week, charge_limit)
+
+    async def async_remove_current_limit_period(self, id):
+        await self.coordinator.async_remove_current_limit_period(id)
+
+
+class GaroEnergyHistorySensor(CoordinatorEntity[GaroEnergyCoordinator], SensorEntity):
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_icon = "mdi:counter"
+
+    def __init__(self, coordinator: GaroEnergyCoordinator, key: str, name: str):
+        super().__init__(coordinator)
+        self._key = key
+        self._attr_name = name
+        self._attr_translation_key = key
+        self._attr_unique_id = f"{coordinator.device_coordinator.device_id}-{key}"
+        self._attr_device_info = coordinator.device_coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        data = self.coordinator.data
+        now = dt_util.now().date()
+        return (
+            super().available and data is not None and data.month == now.replace(day=1)
+            and (self._key != "energy_today" or now in data.daily)
+        )
+
+    @property
+    def native_value(self):
+        data = self.coordinator.data
+        if data is None:
+            return None
+        return data.daily.get(dt_util.now().date()) if self._key == "energy_today" else data.month_total
+
+    @property
+    def extra_state_attributes(self):
+        data = self.coordinator.data
+        if data is None:
+            return {}
+        return {
+            "meter_serial": data.meter_serial,
+            "month": data.month.isoformat(),
+            "daily_energy_kwh": {day.isoformat(): value for day, value in data.daily.items()},
+        }
