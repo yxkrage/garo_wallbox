@@ -118,11 +118,15 @@ class GaroOptionsFlowHandler(config_entries.OptionsFlow):
                 {
                     vol.Required(
                         CONF_HOST,
-                        default=self.config_entry.data.get(CONF_HOST),
+                        default=self.config_entry.options.get(
+                            CONF_HOST, self.config_entry.data.get(CONF_HOST)
+                        ),
                     ): str,
                     vol.Optional(
                         CONF_NAME,
-                        default=self.config_entry.data.get(CONF_NAME),
+                        default=self.config_entry.options.get(
+                            CONF_NAME, self.config_entry.data.get(CONF_NAME)
+                        ),
                     ): str,
                     vol.Optional(
                         CONF_DEVICE_FETCH_INTERVAL,
