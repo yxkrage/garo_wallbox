@@ -17,6 +17,7 @@ class GaroStatus:
         self._accumulated_session_millis = 0
         self._latest_reading = 0
         self._charge_status = 0
+        self._disabled_vehicle_connected = False
         self._current_temperature = 0
         self._number_of_phases = 1
         self._pilot_level = 0
@@ -46,6 +47,15 @@ class GaroStatus:
         self.accumulated_session_millis = utils.read_value(json,'accSessionMillis', self._accumulated_session_millis)
         self.latest_reading = utils.read_value(json,'latestReading', self._latest_reading)
         self.charge_status = utils.read_value(json,'chargeStatus', self._charge_status)
+        # Both values must be present in the current response, not cached.
+        disabled_vehicle_connected = (
+            self.connector == const.Connector.DISABLED
+            and json.get("mode") == const.Mode.OFF.value
+            and json.get("chargeStatus") == 0x30
+        )
+        if self._disabled_vehicle_connected != disabled_vehicle_connected:
+            self._disabled_vehicle_connected = disabled_vehicle_connected
+            self._has_changed = True
         self.current_temperature = utils.read_value(json,'currentTemperature', self._current_temperature)
         self.number_of_phases = utils.read_value(json,'nrOfPhases', self._number_of_phases)
         self.pilot_level = utils.read_value(json,'pilotLevel', self._pilot_level)
@@ -70,6 +80,8 @@ class GaroStatus:
 
     @property
     def vehicle_connected(self) -> bool | None:
+        if self._disabled_vehicle_connected:
+            return True
         if self.connector in const.CONNECTED_CONNECTORS or self.connector == const.Connector.CHARGING:
             return True
         if self.connector in (const.Connector.NOT_CONNECTED, const.Connector.SEARCH_COMM):

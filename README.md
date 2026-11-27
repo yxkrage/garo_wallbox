@@ -79,6 +79,28 @@ the legacy API or invent zero readings. Only initial configuration discovery can
 select port 2222. Configuration/schedule metadata refreshes every five minutes.
 An unsupported or absent meter remains unavailable without disabling the charger.
 
+### Vehicle connected when charging is disabled
+
+On the locally tested Garo Wallbox, a direct read-only Serialweb API test gave
+the following unplugged → plugged → unplugged sequence with `mode=ALWAYS_OFF`:
+
+| Vehicle | `connector` | `chargeStatus` |
+| --- | --- | --- |
+| Unplugged | `SEARCH_COMM` | `0x10` (16) |
+| Plugged in | `DISABLED` | `0x30` (48) |
+| Unplugged again | `SEARCH_COMM` | `0x10` (16) |
+
+The result matched at `status` (including `mainCharger`), `slaves/false` and
+`slaveinfo/<id>`. Both states showed 0 W and `pilotLevel=8`. There was no
+separate vehicle-present field in these responses.
+
+The existing **Vehicle Connected** binary sensor now treats `DISABLED` as
+connected only if the current response explicitly contains `ALWAYS_OFF` and
+numeric `chargeStatus=0x30`. Otherwise `DISABLED` remains unknown.
+`SEARCH_COMM` still means not connected; raw status and **Charging** are
+unchanged. This interpretation was verified on this wallbox, not across firmware
+or models.
+
 ### Reduced-current period actions
 
 These are separate from the existing weekly charging on/off schedules.

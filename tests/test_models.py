@@ -44,6 +44,33 @@ class ModelTests(unittest.TestCase):
         self.assertFalse(status.problem)
         self.assertEqual(status.current_charging_power, 5000)
 
+    def test_vehicle_connection_cycle_while_disabled_by_mode(self):
+        status = GaroStatus({"serialNumber": 1234, "mode": "ALWAYS_OFF",
+                             "connector": "SEARCH_COMM", "chargeStatus": 0x10})
+        self.assertFalse(status.vehicle_connected)
+        blocked = {"serialNumber": 1234, "mode": "ALWAYS_OFF",
+                   "connector": "DISABLED", "chargeStatus": 0x30}
+        status.load(blocked)
+        self.assertTrue(status.vehicle_connected)
+        self.assertFalse(status.is_charging)
+        self.assertEqual(status.connector, Connector.DISABLED)
+        self.assertEqual(status.charge_status, 0x30)
+        status.load(dict(blocked, connector="SEARCH_COMM", chargeStatus=0x10))
+        self.assertFalse(status.vehicle_connected)
+
+    def test_disabled_connection_hint_requires_explicit_mode_and_code(self):
+        blocked = {"serialNumber": 1234, "mode": "ALWAYS_OFF",
+                   "connector": "DISABLED", "chargeStatus": 0x30}
+        for changes in ({"mode": "SCHEMA"}, {"mode": "ALWAYS_ON"},
+                        {"chargeStatus": 0x10}, {"mode": None}, {"chargeStatus": None}):
+            with self.subTest(changes=changes):
+                status = GaroStatus(blocked)
+                payload = dict(blocked, **changes)
+                payload = {key: value for key, value in payload.items() if value is not None}
+                self.assertTrue(status.load(payload))
+                self.assertIsNone(status.vehicle_connected)
+                self.assertFalse(status.is_charging)
+
     def test_connected_and_paused_are_not_charging(self):
         for connector in ("CONNECTED", "CHARGING_PAUSED", "CHARGING_FINISHED", "UNAVAILABLE"):
             with self.subTest(connector=connector):
